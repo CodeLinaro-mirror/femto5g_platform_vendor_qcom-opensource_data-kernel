@@ -211,6 +211,23 @@ fail:
 	return ret;
 }
 __setup("ermac=", set_early_ethernet_mac);
+
+static int __init set_early_ethernet_debug_hm(char *debug_hm_in)
+{
+	pparams.is_debug_hm_enabled = false;
+
+	if (!debug_hm_in)
+		return 1;
+
+	if (*debug_hm_in == '1') {
+		pparams.is_debug_hm_enabled = true;
+		EMACDBG("debug_hm enabled\n");
+	}
+
+	return 1;
+}
+
+__setup("edbghm=", set_early_ethernet_debug_hm);
 #endif
 
 static ssize_t read_io_macro_reg_dump(struct file *file,
@@ -4464,10 +4481,12 @@ static int DWC_ETH_QOS_create_healthmonitor_sysfs(struct DWC_ETH_QOS_prv_data *p
 		goto fail;
 	}
 
-	ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_trigger_stall.attr);
-	if (ret) {
-		EMACERR("unable to create trigger_stall hm_sysfs node\n");
-		goto fail;
+	if (pparams.is_debug_hm_enabled) {
+		ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_trigger_stall.attr);
+		if (ret) {
+			EMACERR("unable to create trigger_stall hm_sysfs node\n");
+			goto fail;
+		}
 	}
 
 	return 0;
