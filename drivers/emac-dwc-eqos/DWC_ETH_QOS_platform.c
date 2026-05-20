@@ -3723,6 +3723,7 @@ static enum stall_status DWC_ETH_QOS_tx_sw_stall_status(struct health_monitor *o
 						    struct health_monitor *new)
 {
 	bool nw_stuck, cur_stuck, mmc_stuck;
+	u32 tps1;
 
 	if (!old || !new)
 		return UNKNOWN;
@@ -3736,6 +3737,18 @@ static enum stall_status DWC_ETH_QOS_tx_sw_stall_status(struct health_monitor *o
 			new->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb) &&
 		    !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
 						 new->cm_hw_stats->iomacro_error);
+
+        if (cur_stuck && nw_stuck) {
+                /* Distinguish stopped DMA (stall) from idle DMA (no traffic).
+                 * TPS1 = 0x0 (Stopped) means CH1 TX DMA was disabled.
+                 * TPS1 = 0x6 (Suspended) means DMA is running but has no descriptors.
+                 */
+                tps1 = (new->dma_debug_status0 >> DMA_DEBUG_STATUS0_TX_STATE_POS_CH1) &
+                       DMA_DEBUG_STATUS0_TX_STATE_MASK_CH1;
+                if (tps1 == DMA_TX_CH1_STATE_STOPPED)
+                        return TX_SW_PATH_STALLED;
+                return NO_DATA_AT_ETH;
+        }
 
 	if (nw_stuck)
 		return NO_DATA_AT_ETH;
@@ -3788,7 +3801,7 @@ static enum stall_status DWC_ETH_QOS_rx_sw_stall_status(struct health_monitor *o
 	mmc_stuck = DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
                                                      new->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb) &&
 		    !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
-						 new->cm_hw_stats->iomacro_error);
+                                                      new->cm_hw_stats->iomacro_error);
 	ch_stuck  = DWC_ETH_QOS_is_rx_channel_pointer_stuck(old->rx_dma_stats[channel],
 						       new->rx_dma_stats[channel]);
 	pkt_stuck = DWC_ETH_QOS_is_sw_counter_stuck(old->sw_path_dvr_stats->rx_pkt_n,
