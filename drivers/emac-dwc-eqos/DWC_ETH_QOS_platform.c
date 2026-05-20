@@ -3290,6 +3290,1209 @@ static void DWC_ETH_QOS_mac_rec_init(struct DWC_ETH_QOS_prv_data *pdata)
 					DWC_ETH_QOS_tdu_rec_wq);
 }
 
+static int DWC_ETH_QOS_alloc_hm_stats(struct health_monitor *hm_stats)
+{
+	int i, ret = 0;
+
+	hm_stats->cm_hw_stats = kzalloc(sizeof(struct common_hw_stats), GFP_KERNEL);
+	if (!hm_stats->cm_hw_stats)
+		return -ENOMEM;
+
+	hm_stats->cm_hw_stats->mmc_cnts = kzalloc(sizeof(struct mmc_counters), GFP_KERNEL);
+	if (!hm_stats->cm_hw_stats->mmc_cnts) {
+		ret = -ENOMEM;
+		goto free_cm_hw_stats;
+	}
+
+	for (i = 0; i <= DMA_CH1; i++) {
+		hm_stats->tx_dma_stats[i] = kzalloc(sizeof(struct dma_stats), GFP_KERNEL);
+		if (!hm_stats->tx_dma_stats[i]) {
+			ret = -ENOMEM;
+			goto free_tx_dma_stats;
+		}
+	}
+
+	for (i = 0; i <= DMA_CH2; i++) {
+		hm_stats->rx_dma_stats[i] = kzalloc(sizeof(struct dma_stats), GFP_KERNEL);
+		if (!hm_stats->rx_dma_stats[i]) {
+			ret = -ENOMEM;
+			goto free_rx_dma_stats;
+		}
+	}
+
+	hm_stats->sw_path_dvr_stats = kzalloc(sizeof(struct sw_path_driver_stats), GFP_KERNEL);
+	if (!hm_stats->sw_path_dvr_stats) {
+		ret = -ENOMEM;
+		goto free_rx_dma_stats;
+	}
+
+	return 0;
+
+free_rx_dma_stats:
+	for (i = 0; i <= DMA_CH2; i++) {
+		kfree(hm_stats->rx_dma_stats[i]);
+		hm_stats->rx_dma_stats[i] = NULL;
+	}
+
+free_tx_dma_stats:
+	for (i = 0; i <= DMA_CH1; i++) {
+		kfree(hm_stats->tx_dma_stats[i]);
+		hm_stats->tx_dma_stats[i] = NULL;
+	}
+	kfree(hm_stats->cm_hw_stats->mmc_cnts);
+	hm_stats->cm_hw_stats->mmc_cnts = NULL;
+
+free_cm_hw_stats:
+	kfree(hm_stats->cm_hw_stats);
+	hm_stats->cm_hw_stats = NULL;
+
+	return ret;
+}
+
+static void DWC_ETH_QOS_free_hm_stats(struct health_monitor *hm_stats)
+{
+	int i;
+
+	if (!hm_stats)
+		return;
+
+	if (hm_stats->cm_hw_stats) {
+		kfree(hm_stats->cm_hw_stats->mmc_cnts);
+		hm_stats->cm_hw_stats->mmc_cnts = NULL;
+		kfree(hm_stats->cm_hw_stats);
+		hm_stats->cm_hw_stats = NULL;
+	}
+
+	for (i = 0; i <= DMA_CH1; i++) {
+		kfree(hm_stats->tx_dma_stats[i]);
+		hm_stats->tx_dma_stats[i] = NULL;
+	}
+
+	for (i = 0; i <= DMA_CH2; i++) {
+		kfree(hm_stats->rx_dma_stats[i]);
+		hm_stats->rx_dma_stats[i] = NULL;
+	}
+
+	kfree(hm_stats->sw_path_dvr_stats);
+	hm_stats->sw_path_dvr_stats = NULL;
+}
+
+static bool DWC_ETH_QOS_is_dma_pointer_stuck(dma_addr_t old_ptr, dma_addr_t new_ptr)
+{
+	return (old_ptr == new_ptr);
+}
+
+static bool DWC_ETH_QOS_is_mac_counter_stuck(u32 old_cnt, u32 new_cnt)
+{
+	return (old_cnt == new_cnt);
+}
+
+static bool DWC_ETH_QOS_is_sw_counter_stuck(u32 old_pkt_n, u32 new_pkt_n)
+{
+	return (old_pkt_n == new_pkt_n);
+}
+
+static bool DWC_ETH_QOS_is_dma_status_faulty(u32 rps)
+{
+	return (rps == DMA_RX_STATE_IDLE || rps == DMA_RX_STATE_SUSPENDED);
+}
+
+static bool DWC_ETH_QOS_is_rx_channel_pointer_stuck(struct dma_stats *old_rx,
+						struct dma_stats *new_rx)
+{
+	bool cur_stuck = DWC_ETH_QOS_is_dma_pointer_stuck(old_rx->current_pointer,
+						      new_rx->current_pointer);
+	u32 ring_len = new_rx->ring_length * DMA_DESCRIPTOR_SIZE;
+	bool overflow = new_rx->tail_pointer > new_rx->head_pointer + ring_len;
+	bool underflow = new_rx->head_pointer > new_rx->current_pointer;
+
+	return (underflow || overflow || cur_stuck);
+}
+
+static void DWC_ETH_QOS_reset_mmc_counters(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb = 0;
+	pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb = 0;
+	pdata->new_hm_stats->cm_hw_stats->mmc_rx_fifo_overflow = 0;
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error = 0;
+}
+
+static int DWC_ETH_QOS_reset_dma_channel_stats(struct DWC_ETH_QOS_prv_data *pdata,
+					   u32 chan_num, enum direction dir)
+{
+	if (!pdata || !pdata->new_hm_stats)
+		return -EINVAL;
+
+	if (dir == DIRECTION_TX) {
+		if (chan_num >= pdata->tx_queue_cnt)
+			return -EINVAL;
+		if (!pdata->new_hm_stats->tx_dma_stats[chan_num])
+			return -EINVAL;
+		pdata->new_hm_stats->tx_dma_stats[chan_num]->head_pointer = 0;
+		pdata->new_hm_stats->tx_dma_stats[chan_num]->current_pointer = 0;
+		pdata->new_hm_stats->tx_dma_stats[chan_num]->tail_pointer = 0;
+	} else if (dir == DIRECTION_RX) {
+		if (chan_num >= pdata->rx_queue_cnt)
+			return -EINVAL;
+		if (!pdata->new_hm_stats->rx_dma_stats[chan_num])
+			return -EINVAL;
+		pdata->new_hm_stats->rx_dma_stats[chan_num]->head_pointer = 0;
+		pdata->new_hm_stats->rx_dma_stats[chan_num]->current_pointer = 0;
+		pdata->new_hm_stats->rx_dma_stats[chan_num]->tail_pointer = 0;
+	} else {
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+static bool DWC_ETH_QOS_is_mac_hw_stalled(enum stall_status tx_hw,
+				      enum stall_status tx_sw,
+				      enum stall_status rx_hw,
+				      enum stall_status rx_sw)
+{
+	return (tx_hw == MAC_HW_STALLED || tx_sw == MAC_HW_STALLED ||
+		rx_hw == MAC_HW_STALLED || rx_sw == MAC_HW_STALLED);
+}
+
+static bool DWC_ETH_QOS_is_hw_path_stalled(enum stall_status tx_hw,
+				       enum stall_status rx_hw)
+{
+	return (tx_hw == TX_HW_PATH_STALLED || rx_hw == RX_HW_PATH_STALLED);
+}
+
+static bool DWC_ETH_QOS_is_sw_tx_path_stalled(enum stall_status tx_sw)
+{
+	return (tx_sw == TX_SW_PATH_STALLED);
+}
+
+static bool DWC_ETH_QOS_is_sw_rx_path_stalled(enum stall_status rx_sw)
+{
+	return (rx_sw == RX_SW_PATH_STALLED);
+}
+
+static unsigned int DWC_ETH_QOS_format_status_output(char *buf, unsigned int buf_len,
+						 unsigned int status_bits)
+{
+	return scnprintf(buf, buf_len,
+			 "MAC HW is %s\n"
+			 "HW path is %s\n"
+			 "SW tx path is %s\n"
+			 "SW rx path is %s\n",
+			 (status_bits & STATUS_MAC_HW_STALLED) ? "stalled" : "not stalled",
+			 (status_bits & STATUS_HW_PATH_STALLED) ? "stalled" : "not stalled",
+			 (status_bits & STATUS_SW_TX_STALLED) ? "stalled" : "not stalled",
+			 (status_bits & STATUS_SW_RX_STALLED) ? "stalled" : "not stalled");
+}
+
+static int DWC_ETH_QOS_trigger_mac_error(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	u32 val;
+
+	if (!dwc_eth_qos_base_addr) {
+		EMACERR("base_addr is NULL\n");
+		return -EINVAL;
+	}
+
+	val = readl_relaxed((void __iomem *)dwc_eth_qos_base_addr + MAC_CONFIGURATION);
+	val &= ~(MAC_TE | MAC_RE);
+	writel_relaxed(val, (void __iomem *)dwc_eth_qos_base_addr + MAC_CONFIGURATION);
+
+	pdata->trigger_mac_error_flag = true;
+	return 0;
+}
+
+static int DWC_ETH_QOS_disable_dma_channel(u32 offset)
+{
+	u32 val;
+
+	if (!dwc_eth_qos_base_addr) {
+		EMACERR("base_addr is NULL\n");
+		return -EINVAL;
+	}
+
+	if (offset < MAC_DMA_CH0_TX_CONTROL || offset > MAC_DMA_CH2_RX_CONTROL) {
+		EMACERR("Invalid DMA channel offset: 0x%x\n", offset);
+		return -EINVAL;
+	}
+
+	val = readl_relaxed((void __iomem *)dwc_eth_qos_base_addr + offset);
+	val &= ~MAC_CH_START;
+	writel_relaxed(val, (void __iomem *)dwc_eth_qos_base_addr + offset);
+
+	return 0;
+}
+
+static int DWC_ETH_QOS_read_mac_counters(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	void __iomem *mmc_base;
+
+	if (!dwc_eth_qos_base_addr) {
+		EMACERR("base_addr is NULL\n");
+		return -EINVAL;
+	}
+
+	if (!pdata->new_hm_stats || !pdata->new_hm_stats->cm_hw_stats ||
+	    !pdata->new_hm_stats->cm_hw_stats->mmc_cnts) {
+		EMACERR("hm_stats or mmc_cnts is NULL\n");
+		return -EINVAL;
+	}
+
+	mmc_base = (void __iomem *)dwc_eth_qos_base_addr + HM_MMC_BASE;
+
+	pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb =
+		readl_relaxed(mmc_base + MMC_TX_OCTETCOUNT_GB);
+	pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb =
+		readl_relaxed(mmc_base + MMC_RX_OCTETCOUNT_GB);
+	pdata->new_hm_stats->cm_hw_stats->mmc_rx_fifo_overflow =
+		readl_relaxed(mmc_base + MMC_RX_FIFO_OVERFLOW);
+
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_CRC_ERROR);
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_ALIGN_ERROR);
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_RUN_ERROR);
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_JABBER_ERROR);
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_LENGTH_ERROR);
+	pdata->new_hm_stats->cm_hw_stats->iomacro_error +=
+		readl_relaxed(mmc_base + MMC_RX_WATCHDOG_ERROR);
+
+	if (pdata->trigger_mac_error_flag)
+		pdata->new_hm_stats->cm_hw_stats->iomacro_error++;
+
+	return 0;
+}
+
+static int DWC_ETH_QOS_read_dma_stats(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	void __iomem *base;
+
+	if (!dwc_eth_qos_base_addr || !pdata->new_hm_stats) {
+		EMACERR("base_addr or new_hm_stats is NULL\n");
+		return -EINVAL;
+	}
+
+	base = (void __iomem *)dwc_eth_qos_base_addr;
+
+	/* TX HW channel (CH0) */
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH0]->head_pointer =
+		readl_relaxed(base + HM_DMA_TX_BASE(TX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH0]->current_pointer =
+		readl_relaxed(base + HM_DMA_TX_CUR_DESC(TX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH0]->tail_pointer =
+		readl_relaxed(base + HM_DMA_TX_TAIL(TX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH0]->ring_length =
+		readl_relaxed(base + HM_DMA_TX_RING_LEN(TX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH0]->channel_number = TX_HW_CHANNEL_NUMBER;
+
+	/* TX SW channel (CH1) */
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH1]->head_pointer =
+		readl_relaxed(base + HM_DMA_TX_BASE(TX_SW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH1]->current_pointer =
+		readl_relaxed(base + HM_DMA_TX_CUR_DESC(TX_SW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH1]->tail_pointer =
+		readl_relaxed(base + HM_DMA_TX_TAIL(TX_SW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH1]->ring_length =
+		readl_relaxed(base + HM_DMA_TX_RING_LEN(TX_SW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->tx_dma_stats[DMA_CH1]->channel_number = TX_SW_CHANNEL_NUMBER;
+
+	/* RX HW channel (CH0) */
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH0]->head_pointer =
+		readl_relaxed(base + HM_DMA_RX_BASE(RX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH0]->current_pointer =
+		readl_relaxed(base + HM_DMA_RX_CUR_DESC(RX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH0]->tail_pointer =
+		readl_relaxed(base + HM_DMA_RX_TAIL(RX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH0]->ring_length =
+		readl_relaxed(base + HM_DMA_RX_RING_LEN(RX_HW_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH0]->channel_number = RX_HW_CHANNEL_NUMBER;
+
+	/* RX SW unfiltered channel (CH1) */
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH1]->head_pointer =
+		readl_relaxed(base + HM_DMA_RX_BASE(RX_SW_UNFILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH1]->current_pointer =
+		readl_relaxed(base + HM_DMA_RX_CUR_DESC(RX_SW_UNFILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH1]->tail_pointer =
+		readl_relaxed(base + HM_DMA_RX_TAIL(RX_SW_UNFILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH1]->ring_length =
+		readl_relaxed(base + HM_DMA_RX_RING_LEN(RX_SW_UNFILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH1]->channel_number = RX_SW_UNFILTERED_CHANNEL_NUMBER;
+
+	/* RX SW filtered channel (CH2) */
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH2]->head_pointer =
+		readl_relaxed(base + HM_DMA_RX_BASE(RX_SW_FILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH2]->current_pointer =
+		readl_relaxed(base + HM_DMA_RX_CUR_DESC(RX_SW_FILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH2]->tail_pointer =
+		readl_relaxed(base + HM_DMA_RX_TAIL(RX_SW_FILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH2]->ring_length =
+		readl_relaxed(base + HM_DMA_RX_RING_LEN(RX_SW_FILTERED_CHANNEL_NUMBER));
+	pdata->new_hm_stats->rx_dma_stats[DMA_CH2]->channel_number = RX_SW_FILTERED_CHANNEL_NUMBER;
+
+	pdata->new_hm_stats->dma_debug_status0 =
+		readl_relaxed(base + EMAC_DMA_DEBUG_STATUS0);
+
+	return 0;
+}
+
+static int DWC_ETH_QOS_read_driver_stats(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	if (!pdata->new_hm_stats || !pdata->new_hm_stats->sw_path_dvr_stats) {
+		EMACERR("sw_path_dvr_stats is NULL\n");
+		return -EINVAL;
+	}
+
+	pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_n = pdata->xstats.tx_pkt_n;
+	pdata->new_hm_stats->sw_path_dvr_stats->rx_pkt_n = pdata->xstats.rx_pkt_n;
+	pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack = pdata->xstats.tx_pkt_nw_stack;
+
+	return 0;
+}
+
+static int DWC_ETH_QOS_copy_health_monitor_stats(struct health_monitor *old,
+					    struct health_monitor *new)
+{
+	int i;
+
+	if (!old || !new)
+		return -EINVAL;
+
+	if (!new->cm_hw_stats || !old->cm_hw_stats ||
+	    !new->cm_hw_stats->mmc_cnts || !old->cm_hw_stats->mmc_cnts)
+		return -EINVAL;
+
+	memcpy(old->cm_hw_stats->mmc_cnts, new->cm_hw_stats->mmc_cnts,
+	       sizeof(struct mmc_counters));
+	old->cm_hw_stats->mmc_rx_fifo_overflow = new->cm_hw_stats->mmc_rx_fifo_overflow;
+	old->cm_hw_stats->iomacro_error = new->cm_hw_stats->iomacro_error;
+
+	for (i = DMA_CH0; i <= DMA_CH1; i++) {
+		if (!new->tx_dma_stats[i] || !old->tx_dma_stats[i])
+			return -EINVAL;
+		memcpy(old->tx_dma_stats[i], new->tx_dma_stats[i], sizeof(struct dma_stats));
+	}
+
+	for (i = DMA_CH0; i <= DMA_CH2; i++) {
+		if (!new->rx_dma_stats[i] || !old->rx_dma_stats[i])
+			return -EINVAL;
+		memcpy(old->rx_dma_stats[i], new->rx_dma_stats[i], sizeof(struct dma_stats));
+	}
+
+	old->dma_debug_status0 = new->dma_debug_status0;
+
+	if (!new->sw_path_dvr_stats || !old->sw_path_dvr_stats)
+		return -EINVAL;
+	memcpy(old->sw_path_dvr_stats, new->sw_path_dvr_stats,
+	       sizeof(struct sw_path_driver_stats));
+
+	return 0;
+}
+
+static enum stall_status DWC_ETH_QOS_tx_hw_stall_status(struct health_monitor *old,
+						    struct health_monitor *new)
+{
+	bool tail_stuck, cur_stuck, mmc_stuck;
+
+	if (!old || !new)
+		return UNKNOWN;
+
+	tail_stuck = DWC_ETH_QOS_is_dma_pointer_stuck(new->tx_dma_stats[0]->tail_pointer,
+						  old->tx_dma_stats[0]->tail_pointer);
+	cur_stuck  = DWC_ETH_QOS_is_dma_pointer_stuck(new->tx_dma_stats[0]->current_pointer,
+						  old->tx_dma_stats[0]->current_pointer);
+	mmc_stuck  = DWC_ETH_QOS_is_mac_counter_stuck(
+			old->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			new->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb) &&
+		     !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
+						  new->cm_hw_stats->iomacro_error);
+
+	if (tail_stuck)
+		return NO_DATA_AT_ETH;
+	if (cur_stuck)
+		return TX_HW_PATH_STALLED;
+	if (mmc_stuck)
+		return MAC_HW_STALLED;
+
+	return NO_STALL;
+}
+
+static enum stall_status DWC_ETH_QOS_tx_sw_stall_status(struct health_monitor *old,
+						    struct health_monitor *new)
+{
+	bool nw_stuck, cur_stuck, mmc_stuck;
+
+	if (!old || !new)
+		return UNKNOWN;
+
+	nw_stuck  = DWC_ETH_QOS_is_sw_counter_stuck(old->sw_path_dvr_stats->tx_pkt_nw_stack,
+					       new->sw_path_dvr_stats->tx_pkt_nw_stack);
+	cur_stuck = DWC_ETH_QOS_is_dma_pointer_stuck(old->tx_dma_stats[1]->current_pointer,
+						 new->tx_dma_stats[1]->current_pointer);
+	mmc_stuck = DWC_ETH_QOS_is_mac_counter_stuck(
+			old->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			new->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb) &&
+		    !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
+						 new->cm_hw_stats->iomacro_error);
+
+	if (nw_stuck)
+		return NO_DATA_AT_ETH;
+	if (cur_stuck)
+		return TX_SW_PATH_STALLED;
+	if (mmc_stuck)
+		return MAC_HW_STALLED;
+
+	return NO_STALL;
+}
+
+static enum stall_status DWC_ETH_QOS_rx_hw_stall_status(struct health_monitor *old,
+						    struct health_monitor *new,
+						    bool ipa_suspended)
+{
+	bool mmc_stuck, ch_stuck;
+
+	if (!old || !new)
+		return UNKNOWN;
+
+	mmc_stuck = DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+                                                     new->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb) &&
+		    !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
+						 new->cm_hw_stats->iomacro_error);
+	ch_stuck  = DWC_ETH_QOS_is_rx_channel_pointer_stuck(old->rx_dma_stats[0],
+						       new->rx_dma_stats[0]);
+
+	if (mmc_stuck)
+		return MAC_HW_STALLED;
+
+	if (ch_stuck) {
+		u32 rps0 = (new->dma_debug_status0 >> DMA_DEBUG_STATUS0_RX_STATE_POS_CH0) &
+			   DMA_DEBUG_STATUS0_RX_STATE_MASK_CH0;
+		if (DWC_ETH_QOS_is_dma_status_faulty(rps0) && !ipa_suspended)
+			return RX_HW_PATH_STALLED;
+	}
+
+	return NO_STALL;
+}
+
+static enum stall_status DWC_ETH_QOS_rx_sw_stall_status(struct health_monitor *old,
+						    struct health_monitor *new,
+						    int channel)
+{
+	bool mmc_stuck, ch_stuck, pkt_stuck;
+
+	if (!old || !new)
+		return UNKNOWN;
+
+	mmc_stuck = DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+                                                     new->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb) &&
+		    !DWC_ETH_QOS_is_mac_counter_stuck(old->cm_hw_stats->iomacro_error,
+						 new->cm_hw_stats->iomacro_error);
+	ch_stuck  = DWC_ETH_QOS_is_rx_channel_pointer_stuck(old->rx_dma_stats[channel],
+						       new->rx_dma_stats[channel]);
+	pkt_stuck = DWC_ETH_QOS_is_sw_counter_stuck(old->sw_path_dvr_stats->rx_pkt_n,
+					       new->sw_path_dvr_stats->rx_pkt_n);
+
+	if (mmc_stuck)
+		return MAC_HW_STALLED;
+
+	if (ch_stuck) {
+		if (channel == RX_SW_UNFILTERED_CHANNEL_NUMBER) {
+			u32 rps1 = (new->dma_debug_status0 >>
+				    DMA_DEBUG_STATUS0_RX_STATE_POS_CH1) &
+				   DMA_DEBUG_STATUS0_RX_STATE_MASK_CH1;
+			if (DWC_ETH_QOS_is_dma_status_faulty(rps1))
+				return RX_SW_PATH_STALLED;
+		} else if (channel == RX_SW_FILTERED_CHANNEL_NUMBER) {
+			u32 rps2 = (new->dma_debug_status0 >>
+				    DMA_DEBUG_STATUS0_RX_STATE_POS_CH2) &
+				   DMA_DEBUG_STATUS0_RX_STATE_MASK_CH2;
+			if (DWC_ETH_QOS_is_dma_status_faulty(rps2))
+				return RX_SW_PATH_STALLED;
+		} else {
+			return UNKNOWN;
+		}
+	} else if (pkt_stuck) {
+		return RX_SW_PATH_STALLED;
+	}
+
+	return NO_STALL;
+}
+
+static unsigned int DWC_ETH_QOS_get_stall_status_bits(struct DWC_ETH_QOS_prv_data *pdata,
+						  bool use_l3_l4, bool ipa_suspended)
+{
+	unsigned int status_bits = 0;
+	enum stall_status tx_hw, tx_sw, rx_hw, rx_sw = NO_STALL;
+
+        tx_hw = DWC_ETH_QOS_tx_hw_stall_status(pdata->old_hm_stats, pdata->new_hm_stats);
+	tx_sw = DWC_ETH_QOS_tx_sw_stall_status(pdata->old_hm_stats, pdata->new_hm_stats);
+	rx_hw = DWC_ETH_QOS_rx_hw_stall_status(pdata->old_hm_stats, pdata->new_hm_stats,
+					  ipa_suspended);
+
+	if (use_l3_l4) {
+		pdata->sw_rx_filtered_ch_status =
+			DWC_ETH_QOS_rx_sw_stall_status(pdata->old_hm_stats, pdata->new_hm_stats,
+						  RX_SW_FILTERED_CHANNEL_NUMBER);
+	}
+
+	if (ipa_suspended) {
+		pdata->sw_rx_unfiltered_ch_status =
+			DWC_ETH_QOS_rx_sw_stall_status(pdata->old_hm_stats, pdata->new_hm_stats,
+						  RX_SW_UNFILTERED_CHANNEL_NUMBER);
+	}
+
+	if (pdata->sw_rx_filtered_ch_status == RX_SW_PATH_STALLED ||
+	    pdata->sw_rx_unfiltered_ch_status == RX_SW_PATH_STALLED)
+		rx_sw = RX_SW_PATH_STALLED;
+
+	if (DWC_ETH_QOS_is_mac_hw_stalled(tx_hw, tx_sw, rx_hw, rx_sw)) {
+		status_bits |= STATUS_MAC_HW_STALLED;
+		pdata->hm_counters->mac_hw_stall_count++;
+	}
+	if (DWC_ETH_QOS_is_hw_path_stalled(tx_hw, rx_hw)) {
+		status_bits |= STATUS_HW_PATH_STALLED;
+		pdata->hm_counters->hw_path_stall_count++;
+	}
+	if (DWC_ETH_QOS_is_sw_tx_path_stalled(tx_sw)) {
+		status_bits |= STATUS_SW_TX_STALLED;
+		pdata->hm_counters->sw_tx_path_stall_count++;
+	}
+	if (DWC_ETH_QOS_is_sw_rx_path_stalled(rx_sw)) {
+		status_bits |= STATUS_SW_RX_STALLED;
+		pdata->hm_counters->sw_rx_path_stall_count++;
+	}
+
+	return status_bits;
+}
+
+/* Forward declaration for DWC_ETH_QOS_perform_health_recovery defined in yheader.h */
+
+static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	int ret = 0;
+
+	if (!pdata) {
+		EMACERR("pdata is NULL\n");
+		return -EINVAL;
+	}
+
+	rtnl_lock();
+
+	dev_close(pdata->dev);
+
+	usleep_range(10000, 20000);
+
+	ret = dev_open(pdata->dev);
+	if (ret)
+		EMACERR("Failed to reopen device: %d\n", ret);
+
+	rtnl_unlock();
+
+	if (!ret) {
+		DWC_ETH_QOS_reset_mmc_counters(pdata);
+		pdata->trigger_mac_error_flag = false;
+		pdata->hm_counters->mac_hw_recovery_count++;
+	}
+
+	return ret;
+}
+
+/* Sysfs show callbacks */
+static ssize_t DWC_ETH_QOS_show_health_status(struct kobject *kobj,
+					  struct kobj_attribute *attr,
+					  char *user_buf)
+{
+	struct net_device *netdev;
+	struct DWC_ETH_QOS_prv_data *pdata;
+	struct device *parent;
+	unsigned int len = 0, buf_len = 2000;
+	unsigned int status_bits;
+	bool use_l3_l4, ipa_suspended;
+	char *buf;
+	int ret;
+
+	parent = kobj_to_dev(kobj->parent);
+	if (!parent)
+		return -EINVAL;
+
+	netdev = to_net_dev(parent);
+	if (!netdev)
+		return -EINVAL;
+
+	pdata = netdev_priv(netdev);
+	if (!pdata)
+		return -EINVAL;
+
+	buf = kzalloc(buf_len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	if (!netif_running(netdev)) {
+		len += scnprintf(buf + len, buf_len - len, "netif is not running\n");
+		goto copy_to_user;
+	}
+
+	if (!netif_carrier_ok(netdev)) {
+		len += scnprintf(buf + len, buf_len - len, "phy link down\n");
+		goto copy_to_user;
+	}
+
+	ret = DWC_ETH_QOS_read_mac_counters(pdata);
+	if (ret) {
+		len += scnprintf(buf + len, buf_len - len, "Failed to read MAC counters\n");
+		goto copy_to_user;
+	}
+
+	ret = DWC_ETH_QOS_read_dma_stats(pdata);
+	if (ret) {
+		len += scnprintf(buf + len, buf_len - len, "Failed to read DMA stats\n");
+		goto copy_to_user;
+	}
+
+	ret = DWC_ETH_QOS_read_driver_stats(pdata);
+	if (ret) {
+		len += scnprintf(buf + len, buf_len - len, "Failed to read driver stats\n");
+		goto copy_to_user;
+	}
+
+	use_l3_l4 = (pdata->num_l3_l4_filters > 0);
+	ipa_suspended = pdata->prv_ipa.ipa_offload_susp;
+
+	status_bits = DWC_ETH_QOS_get_stall_status_bits(pdata, use_l3_l4, ipa_suspended);
+	len += DWC_ETH_QOS_format_status_output(buf + len, buf_len - len, status_bits);
+
+	len += scnprintf(buf + len, buf_len - len, "L3/L4 filters count: %d\n",
+			 pdata->num_l3_l4_filters);
+	len += scnprintf(buf + len, buf_len - len, "ipa_offload_suspended: %d\n",
+			 ipa_suspended);
+
+	ret = DWC_ETH_QOS_copy_health_monitor_stats(pdata->old_hm_stats, pdata->new_hm_stats);
+	if (ret) {
+		EMACERR("Failed to copy health monitor stats: %d\n", ret);
+		kfree(buf);
+		return ret;
+	}
+
+copy_to_user:
+	if (len > buf_len)
+		len = buf_len;
+	EMACDBG("%s", buf);
+	memcpy(user_buf, buf, len);
+	kfree(buf);
+	return len;
+}
+
+static ssize_t DWC_ETH_QOS_show_health_stats(struct kobject *kobj,
+					 struct kobj_attribute *attr,
+					 char *user_buf)
+{
+	struct net_device *netdev;
+	struct DWC_ETH_QOS_prv_data *pdata;
+	struct device *parent;
+	unsigned int len = 0, buf_len = 2000;
+	char *buf;
+	int i;
+
+	parent = kobj_to_dev(kobj->parent);
+	netdev = to_net_dev(parent);
+	if (!netdev)
+		return -EINVAL;
+
+	pdata = netdev_priv(netdev);
+	if (!pdata)
+		return -EINVAL;
+
+	buf = kzalloc(buf_len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	len += scnprintf(buf + len, buf_len - len, "\nHealth_monitor stats dump\n");
+	len += scnprintf(buf + len, buf_len - len, "\nCommon stats\n");
+
+	if (pdata->new_hm_stats && pdata->new_hm_stats->cm_hw_stats &&
+	    pdata->new_hm_stats->cm_hw_stats->mmc_cnts) {
+		len += scnprintf(buf + len, buf_len - len, "mmc_tx_octetcount_gb  =  0x%x\n",
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb);
+		len += scnprintf(buf + len, buf_len - len, "mmc_rx_octetcount_gb  =  0x%x\n",
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb);
+	}
+
+	if (pdata->new_hm_stats && pdata->new_hm_stats->cm_hw_stats) {
+		len += scnprintf(buf + len, buf_len - len, "mmc_rx_fifo_overflow  =  0x%x\n",
+			pdata->new_hm_stats->cm_hw_stats->mmc_rx_fifo_overflow);
+		len += scnprintf(buf + len, buf_len - len, "iomacro_error  =  0x%x\n",
+			pdata->new_hm_stats->cm_hw_stats->iomacro_error);
+	}
+
+	len += scnprintf(buf + len, buf_len - len, "\nDMA stats\n");
+
+	if (pdata->new_hm_stats) {
+		for (i = DMA_CH0; i <= DMA_CH1; i++) {
+			if (!pdata->new_hm_stats->tx_dma_stats[i])
+				continue;
+			len += scnprintf(buf + len, buf_len - len,
+				"\nChannel%d tx stats\n", i);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_tx_base_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->tx_dma_stats[i]->head_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_tx_current_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->tx_dma_stats[i]->current_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_tx_tail_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->tx_dma_stats[i]->tail_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_tx_ring_length  =  0x%x\n", i,
+				pdata->new_hm_stats->tx_dma_stats[i]->ring_length);
+		}
+		for (i = DMA_CH0; i <= DMA_CH2; i++) {
+			if (!pdata->new_hm_stats->rx_dma_stats[i])
+				continue;
+			len += scnprintf(buf + len, buf_len - len,
+				"\nChannel%d rx stats\n", i);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_rx_base_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->rx_dma_stats[i]->head_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_rx_current_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->rx_dma_stats[i]->current_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_rx_tail_pointer  =  0x%llx\n", i,
+				(u64)pdata->new_hm_stats->rx_dma_stats[i]->tail_pointer);
+			len += scnprintf(buf + len, buf_len - len,
+				"dma_channel%d_rx_ring_length  =  0x%x\n", i,
+				pdata->new_hm_stats->rx_dma_stats[i]->ring_length);
+		}
+		len += scnprintf(buf + len, buf_len - len,
+			"dma_debug_status0  =  0x%x\n",
+			pdata->new_hm_stats->dma_debug_status0);
+	}
+
+	len += scnprintf(buf + len, buf_len - len, "\nSW path stats\n");
+	if (pdata->new_hm_stats && pdata->new_hm_stats->sw_path_dvr_stats) {
+		len += scnprintf(buf + len, buf_len - len, "tx_pkt_n  =  %u\n",
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_n);
+		len += scnprintf(buf + len, buf_len - len, "rx_pkt_n  =  %u\n",
+			pdata->new_hm_stats->sw_path_dvr_stats->rx_pkt_n);
+		len += scnprintf(buf + len, buf_len - len, "tx_pkt_nw_stack  =  %u\n",
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack);
+	}
+
+	if (pdata->hm_counters) {
+		len += scnprintf(buf + len, buf_len - len, "\nHM counters\n");
+		len += scnprintf(buf + len, buf_len - len, "mac_hw_stall_count  =  %lu\n",
+			pdata->hm_counters->mac_hw_stall_count);
+		len += scnprintf(buf + len, buf_len - len, "hw_path_stall_count  =  %lu\n",
+			pdata->hm_counters->hw_path_stall_count);
+		len += scnprintf(buf + len, buf_len - len, "sw_tx_path_stall_count  =  %lu\n",
+			pdata->hm_counters->sw_tx_path_stall_count);
+		len += scnprintf(buf + len, buf_len - len, "sw_rx_path_stall_count  =  %lu\n",
+			pdata->hm_counters->sw_rx_path_stall_count);
+		len += scnprintf(buf + len, buf_len - len, "mac_hw_recovery_count  =  %lu\n",
+			pdata->hm_counters->mac_hw_recovery_count);
+		len += scnprintf(buf + len, buf_len - len, "sw_tx_path_recovery_count  =  %lu\n",
+			pdata->hm_counters->sw_tx_path_recovery_count);
+		len += scnprintf(buf + len, buf_len - len, "sw_rx_path_recovery_count  =  %lu\n",
+			pdata->hm_counters->sw_rx_path_recovery_count);
+	}
+
+	if (len > buf_len)
+		len = buf_len;
+	EMACDBG("%s", buf);
+	memcpy(user_buf, buf, len);
+	kfree(buf);
+	return len;
+}
+
+static ssize_t DWC_ETH_QOS_show_health_recovery(struct kobject *kobj,
+					    struct kobj_attribute *attr,
+					    char *user_buf)
+{
+	unsigned int len = 0, buf_len = 512;
+	char *buf;
+
+	buf = kzalloc(buf_len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	len += scnprintf(buf + len, buf_len - len, "Write to trigger recovery:\n");
+	len += scnprintf(buf + len, buf_len - len, "0.tx recovery\n");
+	len += scnprintf(buf + len, buf_len - len, "1.rx recovery\n");
+	len += scnprintf(buf + len, buf_len - len, "2.hw (MAC) reset recovery\n");
+
+	if (len > buf_len)
+		len = buf_len;
+	memcpy(user_buf, buf, len);
+	kfree(buf);
+	return len;
+}
+
+/* Forward declaration for DWC_ETH_QOS_perform_health_recovery (defined in drv.c) */
+void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
+					  u32 channel, enum direction dir);
+
+static ssize_t DWC_ETH_QOS_store_health_recovery(struct kobject *kobj,
+					     struct kobj_attribute *attr,
+					     const char *user_buf, size_t size)
+{
+	struct net_device *netdev;
+	struct DWC_ETH_QOS_prv_data *pdata;
+	struct device *parent;
+	char *in_buf;
+	int direction = -1, ret = 0;
+	u32 channel = 0;
+	bool use_l3_l4, ipa_suspended;
+
+	in_buf = kstrdup(user_buf, GFP_KERNEL);
+	if (!in_buf)
+		return -ENOMEM;
+
+	parent = kobj_to_dev(kobj->parent);
+	if (!parent) { ret = -EINVAL; goto free_buf; }
+
+	netdev = to_net_dev(parent);
+	if (!netdev) { ret = -EINVAL; goto free_buf; }
+
+	pdata = netdev_priv(netdev);
+	if (!pdata) { ret = -EINVAL; goto free_buf; }
+
+	if (!netif_running(netdev) || !netif_carrier_ok(netdev)) {
+		EMACERR("netif not running or phy link down\n");
+		ret = -EINVAL;
+		goto free_buf;
+	}
+
+	ret = kstrtoint(in_buf, 0, &direction);
+	if (ret) {
+		EMACERR("Error reading option from user\n");
+		goto free_buf;
+	}
+
+	switch (direction) {
+	case DIRECTION_TX:
+		channel = TX_SW_CHANNEL_NUMBER;
+		DWC_ETH_QOS_perform_health_recovery(pdata, channel, DIRECTION_TX);
+		DWC_ETH_QOS_reset_dma_channel_stats(pdata, channel, DIRECTION_TX);
+		pdata->hm_counters->sw_tx_path_recovery_count++;
+		break;
+
+	case DIRECTION_RX:
+		use_l3_l4 = (pdata->num_l3_l4_filters > 0);
+		ipa_suspended = pdata->prv_ipa.ipa_offload_susp;
+
+		if (pdata->sw_rx_unfiltered_ch_status && ipa_suspended) {
+			channel = RX_SW_UNFILTERED_CHANNEL_NUMBER;
+			DWC_ETH_QOS_perform_health_recovery(pdata, channel, DIRECTION_RX);
+			DWC_ETH_QOS_reset_dma_channel_stats(pdata, channel, DIRECTION_RX);
+		}
+
+		if (pdata->sw_rx_filtered_ch_status && use_l3_l4) {
+			channel = RX_SW_FILTERED_CHANNEL_NUMBER;
+			DWC_ETH_QOS_perform_health_recovery(pdata, channel, DIRECTION_RX);
+			DWC_ETH_QOS_reset_dma_channel_stats(pdata, channel, DIRECTION_RX);
+		}
+
+		pdata->hm_counters->sw_rx_path_recovery_count++;
+		break;
+
+	case HW_RESET_RECOVERY:
+		ret = DWC_ETH_QOS_mac_recovery(pdata);
+		if (ret)
+			EMACERR("MAC recovery failed: %d\n", ret);
+		break;
+
+	default:
+		EMACERR("Invalid direction: %d\n", direction);
+		ret = -EINVAL;
+		goto free_buf;
+	}
+
+	kfree(in_buf);
+	return size;
+
+free_buf:
+	kfree(in_buf);
+	return ret;
+}
+
+static ssize_t DWC_ETH_QOS_show_health_trigger_stall(struct kobject *kobj,
+						 struct kobj_attribute *attr,
+						 char *user_buf)
+{
+	unsigned int len = 0, buf_len = 512;
+	char *buf;
+
+	buf = kzalloc(buf_len, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+
+	len += scnprintf(buf + len, buf_len - len, "Write to trigger stall:\n");
+	len += scnprintf(buf + len, buf_len - len, "0.trigger MAC error\n");
+	len += scnprintf(buf + len, buf_len - len, "1.trigger DMA CH0 TX error\n");
+	len += scnprintf(buf + len, buf_len - len, "2.trigger DMA CH0 RX error\n");
+	len += scnprintf(buf + len, buf_len - len, "3.trigger DMA CH1 TX error\n");
+	len += scnprintf(buf + len, buf_len - len, "4.trigger DMA CH2 RX error\n");
+	len += scnprintf(buf + len, buf_len - len, "5.halt all errors\n");
+
+	if (len > buf_len)
+		len = buf_len;
+	memcpy(user_buf, buf, len);
+	kfree(buf);
+	return len;
+}
+
+static ssize_t DWC_ETH_QOS_store_health_trigger_stall(struct kobject *kobj,
+						  struct kobj_attribute *attr,
+						  const char *user_buf, size_t size)
+{
+	struct net_device *netdev;
+	struct DWC_ETH_QOS_prv_data *pdata;
+	struct device *parent;
+	char *in_buf;
+	int error_type = -1, ret = 0;
+	u32 dma_channel = 0;
+
+	in_buf = kstrdup(user_buf, GFP_KERNEL);
+	if (!in_buf)
+		return -ENOMEM;
+
+	parent = kobj_to_dev(kobj->parent);
+	if (!parent) { ret = -EINVAL; goto free_buf; }
+	netdev = to_net_dev(parent);
+	if (!netdev) { ret = -EINVAL; goto free_buf; }
+	pdata = netdev_priv(netdev);
+	if (!pdata) { ret = -EINVAL; goto free_buf; }
+
+	ret = kstrtoint(in_buf, 0, &error_type);
+	if (ret) {
+		EMACERR("Error reading option from user\n");
+		goto free_buf;
+	}
+
+	if (error_type < TRIGGER_MAC_ERROR || error_type > TRIGGER_HALT_ERRORS) {
+		EMACERR("Invalid error type: %d\n", error_type);
+		ret = -EINVAL;
+		goto free_buf;
+	}
+
+	pdata->last_triggered_error = error_type;
+
+	switch (error_type) {
+	case TRIGGER_MAC_ERROR:
+		ret = DWC_ETH_QOS_trigger_mac_error(pdata);
+		if (ret)
+			EMACERR("Failed to trigger MAC error: %d\n", ret);
+		break;
+
+	case TRIGGER_DMA_CH0_TX_ERROR:
+		DWC_ETH_QOS_disable_dma_channel(MAC_DMA_CH0_INTERRUPT_ENABLE);
+		dma_channel = MAC_DMA_CH0_TX_CONTROL;
+		DWC_ETH_QOS_disable_dma_channel(dma_channel);
+		break;
+
+	case TRIGGER_DMA_CH0_RX_ERROR:
+		dma_channel = MAC_DMA_CH0_RX_CONTROL;
+		DWC_ETH_QOS_disable_dma_channel(dma_channel);
+		break;
+
+	case TRIGGER_DMA_CH1_TX_ERROR:
+		dma_channel = MAC_DMA_CH1_TX_CONTROL;
+		DWC_ETH_QOS_disable_dma_channel(dma_channel);
+		break;
+
+	case TRIGGER_DMA_CH2_RX_ERROR:
+		dma_channel = MAC_DMA_CH2_RX_CONTROL;
+		DWC_ETH_QOS_disable_dma_channel(dma_channel);
+		break;
+
+	case TRIGGER_HALT_ERRORS:
+		pdata->trigger_mac_error_flag = false;
+		ret = DWC_ETH_QOS_mac_recovery(pdata);
+		if (ret)
+			EMACERR("MAC recovery failed: %d\n", ret);
+		break;
+	}
+
+	kfree(in_buf);
+	return size;
+
+free_buf:
+	kfree(in_buf);
+	return ret;
+}
+
+static struct kobj_attribute kattr_hm_status =
+	__ATTR(status, ETHQOS_HM_SYSFS_DEV_ATTR_PERMS,
+	       DWC_ETH_QOS_show_health_status, NULL);
+static struct kobj_attribute kattr_hm_stats =
+	__ATTR(stats, ETHQOS_HM_SYSFS_DEV_ATTR_PERMS,
+	       DWC_ETH_QOS_show_health_stats, NULL);
+static struct kobj_attribute kattr_hm_recovery =
+	__ATTR(recovery, ETHQOS_HM_SYSFS_DEV_ATTR_PERMS,
+	       DWC_ETH_QOS_show_health_recovery, DWC_ETH_QOS_store_health_recovery);
+static struct kobj_attribute kattr_hm_trigger_stall =
+	__ATTR(trigger_stall, ETHQOS_HM_SYSFS_DEV_ATTR_PERMS,
+	       DWC_ETH_QOS_show_health_trigger_stall, DWC_ETH_QOS_store_health_trigger_stall);
+
+static int DWC_ETH_QOS_create_healthmonitor_sysfs(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	struct net_device *netdev;
+	int ret;
+
+	if (!pdata) {
+		EMACERR("pdata is NULL %s\n", __func__);
+		return -EINVAL;
+	}
+
+	netdev = pdata->dev;
+	if (!netdev) {
+		EMACERR("%s: netdev is NULL\n", __func__);
+		return -EINVAL;
+	}
+
+	pdata->hm_sysfs_kobj = kobject_create_and_add("health_monitor", &netdev->dev.kobj);
+	if (!pdata->hm_sysfs_kobj) {
+		EMACERR("Unable to create health_monitor kobject\n");
+		goto fail;
+	}
+
+	ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_status.attr);
+	if (ret) {
+		EMACERR("unable to create status hm_sysfs node\n");
+		goto fail;
+	}
+
+	ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_stats.attr);
+	if (ret) {
+		EMACERR("unable to create stats hm_sysfs node\n");
+		goto fail;
+	}
+
+	ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_recovery.attr);
+	if (ret) {
+		EMACERR("unable to create recovery hm_sysfs node\n");
+		goto fail;
+	}
+
+	ret = sysfs_create_file(pdata->hm_sysfs_kobj, &kattr_hm_trigger_stall.attr);
+	if (ret) {
+		EMACERR("unable to create trigger_stall hm_sysfs node\n");
+		goto fail;
+	}
+
+	return 0;
+
+fail:
+	kobject_put(pdata->hm_sysfs_kobj);
+	pdata->hm_sysfs_kobj = NULL;
+	return -ENOMEM;
+}
+
+static int DWC_ETH_QOS_initialize_healthmonitor(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	int ret;
+
+	if (!pdata) {
+		EMACERR("pdata is NULL\n");
+		return -EINVAL;
+	}
+
+	pdata->old_hm_stats = kzalloc(sizeof(struct health_monitor), GFP_KERNEL);
+	if (!pdata->old_hm_stats)
+		return -ENOMEM;
+
+	pdata->new_hm_stats = kzalloc(sizeof(struct health_monitor), GFP_KERNEL);
+	if (!pdata->new_hm_stats) {
+		ret = -ENOMEM;
+		goto free_old_hm_stats;
+	}
+
+	ret = DWC_ETH_QOS_alloc_hm_stats(pdata->new_hm_stats);
+	if (ret) {
+		EMACERR("Failed to allocate new health monitor stats\n");
+		goto free_new_hm_stats;
+	}
+
+	ret = DWC_ETH_QOS_alloc_hm_stats(pdata->old_hm_stats);
+	if (ret) {
+		EMACERR("Failed to allocate old health monitor stats\n");
+		goto free_new_hm_stats_data;
+	}
+
+	pdata->hm_counters = kzalloc(sizeof(struct health_monitor_counters), GFP_KERNEL);
+	if (!pdata->hm_counters) {
+		ret = -ENOMEM;
+		goto free_old_hm_stats_data;
+	}
+
+	pdata->trigger_mac_error_flag = false;
+	pdata->last_triggered_error = INVALID_ERROR;
+	pdata->sw_rx_unfiltered_ch_status = NO_STALL;
+	pdata->sw_rx_filtered_ch_status = NO_STALL;
+
+	ret = DWC_ETH_QOS_create_healthmonitor_sysfs(pdata);
+	if (ret) {
+		EMACERR("Failed to create health monitor sysfs: %d\n", ret);
+		goto free_hm_counters;
+	}
+
+	return 0;
+
+free_hm_counters:
+	kfree(pdata->hm_counters);
+	pdata->hm_counters = NULL;
+
+free_old_hm_stats_data:
+	DWC_ETH_QOS_free_hm_stats(pdata->old_hm_stats);
+
+free_new_hm_stats_data:
+	DWC_ETH_QOS_free_hm_stats(pdata->new_hm_stats);
+
+free_new_hm_stats:
+	kfree(pdata->new_hm_stats);
+	pdata->new_hm_stats = NULL;
+
+free_old_hm_stats:
+	kfree(pdata->old_hm_stats);
+	pdata->old_hm_stats = NULL;
+
+	return ret;
+}
+
+static int DWC_ETH_QOS_cleanup_healthmonitor(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	if (!pdata)
+		return -EINVAL;
+
+	if (pdata->hm_sysfs_kobj) {
+		kobject_put(pdata->hm_sysfs_kobj);
+		pdata->hm_sysfs_kobj = NULL;
+	}
+
+	kfree(pdata->hm_counters);
+	pdata->hm_counters = NULL;
+
+	if (pdata->old_hm_stats) {
+		DWC_ETH_QOS_free_hm_stats(pdata->old_hm_stats);
+		kfree(pdata->old_hm_stats);
+		pdata->old_hm_stats = NULL;
+	}
+
+	if (pdata->new_hm_stats) {
+		DWC_ETH_QOS_free_hm_stats(pdata->new_hm_stats);
+		kfree(pdata->new_hm_stats);
+		pdata->new_hm_stats = NULL;
+	}
+
+	return 0;
+}
+
+/* ============================================================
+ * end Health Monitor
+ * ============================================================ */
+
 static int DWC_ETH_QOS_configure_netdevice(struct platform_device *pdev)
 {
 	struct DWC_ETH_QOS_prv_data *pdata = NULL;
@@ -3671,6 +4874,11 @@ static int DWC_ETH_QOS_configure_netdevice(struct platform_device *pdev)
 	if (DWC_ETH_QOS_init_panic_notifier(pdata))
                 atomic_notifier_chain_register(&panic_notifier_list,
                                                &DWC_ETH_QOS_panic_blk);
+
+	ret = DWC_ETH_QOS_initialize_healthmonitor(pdata);
+	if (ret)
+		EMACERR("Failed to initialize health_monitor: %d\n", ret);
+
 	EMACDBG("<-- DWC_ETH_QOS_configure_netdevice\n");
 
 	return 0;
@@ -4059,6 +5267,8 @@ int DWC_ETH_QOS_remove(struct platform_device *pdev)
 		msm_bus_scale_unregister_client(pdata->bus_hdl);
 		pdata->bus_hdl = 0;
 	}
+
+	DWC_ETH_QOS_cleanup_healthmonitor(pdata);
 
 	free_netdev(dev);
 
