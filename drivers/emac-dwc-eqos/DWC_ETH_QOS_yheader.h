@@ -1651,6 +1651,7 @@ struct DWC_ETH_QOS_res_data {
 	bool ext_phy;
 	int ext_phy_link;
 	int ext_phy_speed;
+	bool ptp_over_udp_en;
 };
 
 enum mac_err_type {

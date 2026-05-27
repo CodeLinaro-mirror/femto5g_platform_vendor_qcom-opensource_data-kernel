@@ -2300,8 +2300,10 @@ static int DWC_ETH_QOS_open(struct net_device *dev)
 		netif_carrier_on(dev);
 	}
 
-	if (DWC_ETH_QOS_add_ptp_filters(pdata))
-		EMACERR("Failed to add PTP over UDP filters\n");
+	if (dwc_eth_qos_res_data.ptp_over_udp_en) {
+		if (DWC_ETH_QOS_add_ptp_filters(pdata))
+			EMACERR("Failed to add PTP over UDP filters\n");
+	}
 
 	EMACDBG("<--DWC_ETH_QOS_open\n");
 
