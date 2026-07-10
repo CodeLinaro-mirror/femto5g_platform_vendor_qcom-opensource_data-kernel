@@ -2340,12 +2340,15 @@ void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
 	struct hw_if_struct *hw_if = &pdata->hw_if;
 	struct desc_if_struct *desc_if = &pdata->desc_if;
 	struct DWC_ETH_QOS_tx_wrapper_descriptor *tx_desc_data;
+	unsigned long flags;
 
 	if (dir == DIRECTION_TX) {
 		tx_desc_data = GET_TX_WRAPPER_DESC(channel);
 
 		netif_tx_stop_queue(netdev_get_tx_queue(pdata->dev, channel));
 		dma_wmb();
+		spin_lock_irqsave(&pdata->tx_lock, flags);
+
 		hw_if->stop_dma_tx(channel);
 		desc_if->tx_skb_free_mem_single_q(pdata, channel);
 		desc_if->wrapper_tx_desc_init_single_q(pdata, channel);
@@ -2355,6 +2358,7 @@ void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
 		tx_desc_data->packet_count = 0;
 
 		hw_if->start_dma_tx(channel);
+		spin_lock_irqsave(&pdata->tx_lock, flags);
 		pdata->dev->stats.tx_errors++;
 		netif_tx_wake_queue(netdev_get_tx_queue(pdata->dev, channel));
 
