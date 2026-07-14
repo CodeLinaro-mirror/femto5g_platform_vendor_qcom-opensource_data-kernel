@@ -2902,6 +2902,8 @@ static int DWC_ETH_QOS_start_xmit(struct sk_buff *skb, struct net_device *dev)
 	DBGPR("-->DWC_ETH_QOS_start_xmit: skb->len = %d, qinx = %u\n",
 	      skb->len, qinx);
 
+	pdata->xstats.tx_pkt_nw_stack++;
+
 	if (pdata->ipa_enabled && qinx == IPA_DMA_TX_CH) {
 		EMACERR("TX Channel [%d] is not a valid for SW path \n", qinx);
 		BUG();
