@@ -3938,15 +3938,28 @@ static int DWC_ETH_QOS_reset_rgmii_clk(struct DWC_ETH_QOS_prv_data *pdata)
 static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
 {
 	int ret = 0;
+        int saved_mac2mac_en = dwc_eth_qos_res_data.mac2mac_en;
+        int saved_mac2mac_speed = dwc_eth_qos_res_data.mac2mac_rgmii_speed;
 
 	if (!pdata) {
 		EMACERR("pdata is NULL\n");
 		return -EINVAL;
 	}
 
+	dwc_eth_qos_res_data.mac2mac_en = 1;
+	dwc_eth_qos_res_data.mac2mac_rgmii_speed = pdata->speed;
 	rtnl_lock();
+        if (pdata->irq_number > 0)
+               disable_irq(pdata->irq_number);
+
+        DWC_ETH_QOS_stop_all_ch_tx_dma(pdata);
+        netif_carrier_off(pdata->dev);
 
 	dev_close(pdata->dev);
+
+        /* Restore before dev_open so EEE init and PHY handling work correctly */
+        dwc_eth_qos_res_data.mac2mac_en = saved_mac2mac_en;
+        dwc_eth_qos_res_data.mac2mac_rgmii_speed = saved_mac2mac_speed;
 
 	if (pdata->gcc_rgmii_base_addr) {
 		ret = DWC_ETH_QOS_reset_rgmii_clk(pdata);
