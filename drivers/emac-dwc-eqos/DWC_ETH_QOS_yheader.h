@@ -1496,6 +1496,7 @@ struct DWC_ETH_QOS_extra_stats {
 	/* Tx/Rx frames */
 	unsigned long tx_pkt_n;
 	unsigned long rx_pkt_n;
+	unsigned long tx_pkt_nw_stack;  /* packets submitted by network stack */
 	unsigned long tx_vlan_pkt_n;
 	unsigned long rx_vlan_pkt_n;
 	unsigned long tx_timestamp_captured_n;
@@ -1731,6 +1732,149 @@ enum ptp_l4_dst_port {
 	PTP_UDP_PORT1 = 319,
 	PTP_UDP_PORT2 = 320,
 };
+
+/* ========== Health Monitor defines ========== */
+#define DMA_CH0                        0
+#define DMA_CH1                        1
+#define DMA_CH2                        2
+  
+#define MAC_RE			BIT(0)
+#define MAC_TE			BIT(1)
+
+#define MAC_DMA_CH0_TX_CONTROL		0x1104
+#define MAC_DMA_CH1_TX_CONTROL		0x1184
+#define MAC_DMA_CH0_RX_CONTROL		0x1108
+#define MAC_DMA_CH1_RX_CONTROL		0x1188
+#define MAC_DMA_CH2_RX_CONTROL		0x1208
+#define MAC_CH_START			BIT(0)
+
+#define MAC_DMA_CH0_INTERRUPT_ENABLE	0x1134
+
+#define HM_MMC_BASE			0x700
+#define MMC_TX_OCTETCOUNT_GB		0x14
+#define MMC_RX_OCTETCOUNT_GB		0x84
+#define MMC_RX_FIFO_OVERFLOW		0xd4
+#define MMC_RX_CRC_ERROR		0x94
+#define MMC_RX_JABBER_ERROR		0xA0
+#define MMC_RX_LENGTH_ERROR		0xc8
+#define MMC_RX_WATCHDOG_ERROR		0xdc
+#define MMC_RX_ALIGN_ERROR		0x98
+#define MMC_RX_RUN_ERROR		0x9C
+#define EMAC_DMA_DEBUG_STATUS0		0x100C
+#define DMA_DESCRIPTOR_SIZE		0x10
+
+#define DMA_DEBUG_STATUS0_RX_STATE_POS_CH0	8
+#define DMA_DEBUG_STATUS0_RX_STATE_MASK_CH0	0x0F
+#define DMA_DEBUG_STATUS0_RX_STATE_POS_CH1	16
+#define DMA_DEBUG_STATUS0_RX_STATE_MASK_CH1	0x0F
+#define DMA_DEBUG_STATUS0_RX_STATE_POS_CH2	24
+#define DMA_DEBUG_STATUS0_RX_STATE_MASK_CH2	0x0F
+
+#define DMA_RX_STATE_IDLE		0x0
+#define DMA_RX_STATE_SUSPENDED		0x4
+
+#define TRIGGER_HM_ERROR_MIN		0
+#define TRIGGER_HM_ERROR_MAX		5
+#define INVALID_ERROR			-1
+#define TRIGGER_MAC_ERROR		0
+#define TRIGGER_DMA_CH0_TX_ERROR	1
+#define TRIGGER_DMA_CH0_RX_ERROR	2
+#define TRIGGER_DMA_CH1_TX_ERROR	3
+#define TRIGGER_DMA_CH2_RX_ERROR	4
+#define TRIGGER_HALT_ERRORS		5
+
+#define HW_RESET_RECOVERY		2
+#define NDO_OPEN			3
+
+#define STATUS_MAC_HW_STALLED		(1 << 0)
+#define STATUS_HW_PATH_STALLED		(1 << 1)
+#define STATUS_SW_TX_STALLED		(1 << 2)
+#define STATUS_SW_RX_STALLED		(1 << 3)
+
+#define TX_HW_CHANNEL_NUMBER		0
+#define TX_SW_CHANNEL_NUMBER		1
+#define RX_HW_CHANNEL_NUMBER		0
+#define RX_SW_UNFILTERED_CHANNEL_NUMBER	1
+#define RX_SW_FILTERED_CHANNEL_NUMBER	2
+
+#define EMAC_RGMII_ARES_SHIFT		2
+#define EMAC_RGMII_ARES_MASK		(1U << EMAC_RGMII_ARES_SHIFT)
+
+#define ETHQOS_HM_SYSFS_DEV_ATTR_PERMS	0644
+
+/* Health Monitor DMA per-channel register offsets (stride = 0x80 per channel).
+ * Offsets match the existing DMA_xxx_RGOFFADDR constants in DWC_ETH_QOS_yregacc.h. */
+#define HM_DMA_TX_BASE(ch)		(0x1114 + (ch) * 0x80)	/* DMA_TDLAR_RGOFFADDR */
+#define HM_DMA_TX_TAIL(ch)		(0x1120 + (ch) * 0x80)	/* DMA_TDTP_TPDR_RGOFFADDR */
+#define HM_DMA_TX_RING_LEN(ch)		(0x112c + (ch) * 0x80)	/* DMA_TDRLR_RGOFFADDR */
+#define HM_DMA_TX_CUR_DESC(ch)		(0x1144 + (ch) * 0x80)	/* DMA_CHTDR_RGOFFADDR */
+#define HM_DMA_RX_BASE(ch)		(0x111c + (ch) * 0x80)	/* DMA_RDLAR_RGOFFADDR */
+#define HM_DMA_RX_TAIL(ch)		(0x1128 + (ch) * 0x80)	/* DMA_RDTP_RPDR_RGOFFADDR */
+#define HM_DMA_RX_RING_LEN(ch)		(0x1130 + (ch) * 0x80)	/* DMA_RDRLR_RGOFFADDR */
+#define HM_DMA_RX_CUR_DESC(ch)		(0x114c + (ch) * 0x80)	/* DMA_CHRDR_RGOFFADDR */
+
+/* ========== Health Monitor enums ========== */
+enum direction {
+	DIRECTION_TX,
+	DIRECTION_RX
+};
+
+enum stall_status {
+	NO_DATA_AT_ETH,
+	MAC_HW_STALLED,
+	NO_STALL,
+	TX_HW_PATH_STALLED,
+	TX_SW_PATH_STALLED,
+	RX_HW_PATH_STALLED,
+	RX_SW_PATH_STALLED,
+	UNKNOWN
+};
+
+/* ========== Health Monitor structs ========== */
+struct mmc_counters {
+	u32 mmc_tx_octetcount_gb;
+	u32 mmc_rx_octetcount_gb;
+};
+
+struct common_hw_stats {
+	struct mmc_counters *mmc_cnts;
+	u32 mmc_rx_fifo_overflow;
+	u32 iomacro_error;
+};
+
+struct dma_stats {
+	dma_addr_t head_pointer;
+	dma_addr_t current_pointer;
+	dma_addr_t tail_pointer;
+	u32 ring_length;
+	u32 channel_number;
+};
+
+struct sw_path_driver_stats {
+	u32 tx_pkt_n;
+	u32 rx_pkt_n;
+	u32 tx_pkt_nw_stack;
+};
+
+struct health_monitor {
+	struct common_hw_stats *cm_hw_stats;
+	struct dma_stats *tx_dma_stats[2];
+	struct dma_stats *rx_dma_stats[3];
+	u32 dma_debug_status0;
+	struct sw_path_driver_stats *sw_path_dvr_stats;
+};
+
+struct health_monitor_counters {
+	unsigned long mac_hw_stall_count;
+	unsigned long hw_path_stall_count;
+	unsigned long sw_tx_path_stall_count;
+	unsigned long sw_rx_path_stall_count;
+	unsigned long mac_hw_recovery_count;
+	unsigned long sw_tx_path_recovery_count;
+	unsigned long sw_rx_path_recovery_count;
+};
+
+/* ========== end Health Monitor types ========== */
 
 struct DWC_ETH_QOS_prv_data {
 	struct net_device *dev;
@@ -2034,7 +2178,21 @@ struct DWC_ETH_QOS_prv_data {
 
 	bool skip_ipa_autoresume;
 	bool dynamic_filter_enabled;
+
+	/* Health Monitor */
+	struct health_monitor *old_hm_stats;
+	struct health_monitor *new_hm_stats;
+	int last_triggered_error;
+	bool trigger_mac_error_flag;
+	enum stall_status sw_rx_unfiltered_ch_status;
+	enum stall_status sw_rx_filtered_ch_status;
+	struct health_monitor_counters *hm_counters;
+	struct kobject *hm_sysfs_kobj;
 };
+
+/* Health Monitor recovery function (defined in DWC_ETH_QOS_drv.c) */
+void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
+					  u32 channel, enum direction dir);
 
 struct ip_params {
 	UCHAR mac_addr[DWC_ETH_QOS_MAC_ADDR_LEN];

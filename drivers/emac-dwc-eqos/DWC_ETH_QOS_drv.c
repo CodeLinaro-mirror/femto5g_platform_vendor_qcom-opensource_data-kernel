@@ -2332,6 +2332,40 @@ static int DWC_ETH_QOS_open(struct net_device *dev)
  * \retval 0 on success & negative number on failure.
  */
 
+void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
+					  u32 channel, enum direction dir)
+{
+	struct hw_if_struct *hw_if = &pdata->hw_if;
+	struct desc_if_struct *desc_if = &pdata->desc_if;
+	struct DWC_ETH_QOS_tx_wrapper_descriptor *tx_desc_data;
+
+	if (dir == DIRECTION_TX) {
+		tx_desc_data = GET_TX_WRAPPER_DESC(channel);
+
+		netif_tx_stop_queue(netdev_get_tx_queue(pdata->dev, channel));
+		dma_wmb();
+		hw_if->stop_dma_tx(channel);
+		desc_if->tx_skb_free_mem_single_q(pdata, channel);
+		desc_if->wrapper_tx_desc_init_single_q(pdata, channel);
+
+		tx_desc_data->cur_tx = 0;
+		tx_desc_data->dirty_tx = 0;
+		tx_desc_data->packet_count = 0;
+
+		hw_if->start_dma_tx(channel);
+		pdata->dev->stats.tx_errors++;
+		netif_tx_wake_queue(netdev_get_tx_queue(pdata->dev, channel));
+
+	} else if (dir == DIRECTION_RX) {
+		hw_if->stop_dma_rx(channel);
+		desc_if->rx_skb_free_mem_single_q(pdata, channel);
+		desc_if->wrapper_rx_desc_init_single_q(pdata, channel);
+		desc_if->realloc_skb(pdata, channel);
+		hw_if->start_dma_rx(channel);
+		pdata->dev->stats.rx_errors++;
+	}
+}
+
 static int DWC_ETH_QOS_close(struct net_device *dev)
 {
 	struct DWC_ETH_QOS_prv_data *pdata = netdev_priv(dev);
@@ -2399,6 +2433,8 @@ static int DWC_ETH_QOS_close(struct net_device *dev)
 #endif /* end of DWC_ETH_QOS_CONFIG_PGTEST */
 
 	DBGPR("<--DWC_ETH_QOS_close\n");
+
+	pdata->num_l3_l4_filters = 0;
 
 	DWC_ETH_QOS_reset_eth_stats(pdata);
 
