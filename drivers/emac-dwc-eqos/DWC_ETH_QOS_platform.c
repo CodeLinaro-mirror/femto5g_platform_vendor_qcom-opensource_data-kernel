@@ -1810,6 +1810,9 @@ static int DWC_ETH_QOS_get_dts_config(struct platform_device *pdev)
 		}
 	}
 
+	if (of_property_read_bool(pdev->dev.of_node, "qcom,ptp_over_udp_en"))
+		dwc_eth_qos_res_data.ptp_over_udp_en = true;
+
 	return ret;
 
 err_out:
