@@ -2191,6 +2191,7 @@ struct DWC_ETH_QOS_prv_data {
 	enum stall_status sw_rx_filtered_ch_status;
 	struct health_monitor_counters *hm_counters;
 	struct kobject *hm_sysfs_kobj;
+	void __iomem *gcc_rgmii_base_addr;
 };
 
 /* Health Monitor recovery function (defined in DWC_ETH_QOS_drv.c) */

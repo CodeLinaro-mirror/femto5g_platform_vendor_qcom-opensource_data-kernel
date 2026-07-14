@@ -3880,6 +3880,59 @@ static unsigned int DWC_ETH_QOS_get_stall_status_bits(struct DWC_ETH_QOS_prv_dat
 	return status_bits;
 }
 
+static int DWC_ETH_QOS_get_gcc_rgmii_offset(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	struct resource *resource;
+	unsigned long gcc_rgmii_base, gcc_rgmii_size;
+
+	resource = platform_get_resource_byname(pdata->pdev, IORESOURCE_MEM, "gcc_rgmii");
+	if (!resource) {
+		EMACERR("Resource gcc_rgmii not found\n");
+		return -EINVAL;
+	}
+
+	gcc_rgmii_base = resource->start;
+	gcc_rgmii_size = resource_size(resource);
+
+	EMACDBG("gcc_rgmii_base = 0x%lx, size = 0x%lx\n", gcc_rgmii_base, gcc_rgmii_size);
+
+	pdata->gcc_rgmii_base_addr = ioremap(gcc_rgmii_base, gcc_rgmii_size);
+	if (!pdata->gcc_rgmii_base_addr) {
+		EMACERR("cannot map GCC_EMAC_RGMII_CBCR reg memory\n");
+		return -EIO;
+	}
+
+	return 0;
+}
+
+static int DWC_ETH_QOS_reset_rgmii_clk(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	int ret;
+	u32 val;
+
+	clk_disable_unprepare(pdata->res_data->rgmii_clk);
+
+	val = readl(pdata->gcc_rgmii_base_addr);
+	val |= EMAC_RGMII_ARES_MASK;
+	writel(val, pdata->gcc_rgmii_base_addr);
+
+	usleep_range(10000, 20000);
+
+	val = readl(pdata->gcc_rgmii_base_addr);
+	val &= ~EMAC_RGMII_ARES_MASK;
+	writel(val, pdata->gcc_rgmii_base_addr);
+
+	ret = clk_prepare_enable(pdata->res_data->rgmii_clk);
+	if (ret) {
+		EMACERR("clk_prepare_enable failed: %d\n", ret);
+		return ret;
+	}
+
+	clk_set_rate(pdata->res_data->rgmii_clk, pdata->rgmii_clk_rate);
+
+	return 0;
+}
+
 /* Forward declaration for DWC_ETH_QOS_perform_health_recovery defined in yheader.h */
 
 static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
@@ -3895,12 +3948,21 @@ static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
 
 	dev_close(pdata->dev);
 
+	if (pdata->gcc_rgmii_base_addr) {
+		ret = DWC_ETH_QOS_reset_rgmii_clk(pdata);
+		if (ret) {
+			EMACERR("Failed to reset RGMII clk: %d\n", ret);
+			goto unlock;
+		}
+	}
+
 	usleep_range(10000, 20000);
 
 	ret = dev_open(pdata->dev);
 	if (ret)
 		EMACERR("Failed to reopen device: %d\n", ret);
 
+unlock:
 	rtnl_unlock();
 
 	if (!ret) {
@@ -4412,6 +4474,12 @@ static int DWC_ETH_QOS_initialize_healthmonitor(struct DWC_ETH_QOS_prv_data *pda
 		return -EINVAL;
 	}
 
+	ret = DWC_ETH_QOS_get_gcc_rgmii_offset(pdata);
+	if (ret) {
+		EMACERR("Failed to get GCC RGMII offset: %d\n", ret);
+		return ret;
+	}
+
 	pdata->old_hm_stats = kzalloc(sizeof(struct health_monitor), GFP_KERNEL);
 	if (!pdata->old_hm_stats)
 		return -ENOMEM;
@@ -4497,6 +4565,11 @@ static int DWC_ETH_QOS_cleanup_healthmonitor(struct DWC_ETH_QOS_prv_data *pdata)
 		DWC_ETH_QOS_free_hm_stats(pdata->new_hm_stats);
 		kfree(pdata->new_hm_stats);
 		pdata->new_hm_stats = NULL;
+	}
+
+	if (pdata->gcc_rgmii_base_addr) {
+		iounmap(pdata->gcc_rgmii_base_addr);
+		pdata->gcc_rgmii_base_addr = NULL;
 	}
 
 	return 0;
