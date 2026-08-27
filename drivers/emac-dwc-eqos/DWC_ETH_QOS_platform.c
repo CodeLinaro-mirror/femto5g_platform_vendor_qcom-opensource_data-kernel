@@ -3977,10 +3977,6 @@ static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
 
 	dev_close(pdata->dev);
 
-        /* Restore before dev_open so EEE init and PHY handling work correctly */
-        dwc_eth_qos_res_data.mac2mac_en = saved_mac2mac_en;
-        dwc_eth_qos_res_data.mac2mac_rgmii_speed = saved_mac2mac_speed;
-
 	if (pdata->gcc_rgmii_base_addr) {
 		ret = DWC_ETH_QOS_reset_rgmii_clk(pdata);
 		if (ret) {
@@ -3997,6 +3993,8 @@ static int DWC_ETH_QOS_mac_recovery(struct DWC_ETH_QOS_prv_data *pdata)
 
 unlock:
 	rtnl_unlock();
+	dwc_eth_qos_res_data.mac2mac_en = saved_mac2mac_en;
+	dwc_eth_qos_res_data.mac2mac_rgmii_speed = saved_mac2mac_speed;
 
 	if (!ret) {
 		DWC_ETH_QOS_reset_mmc_counters(pdata);
