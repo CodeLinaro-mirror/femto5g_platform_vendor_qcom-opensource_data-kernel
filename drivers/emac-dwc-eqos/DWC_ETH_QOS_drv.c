@@ -2358,7 +2358,7 @@ void DWC_ETH_QOS_perform_health_recovery(struct DWC_ETH_QOS_prv_data *pdata,
 		tx_desc_data->packet_count = 0;
 
 		hw_if->start_dma_tx(channel);
-		spin_lock_irqsave(&pdata->tx_lock, flags);
+		spin_unlock_irqrestore(&pdata->tx_lock, flags);
 		pdata->dev->stats.tx_errors++;
 		netif_tx_wake_queue(netdev_get_tx_queue(pdata->dev, channel));
 
