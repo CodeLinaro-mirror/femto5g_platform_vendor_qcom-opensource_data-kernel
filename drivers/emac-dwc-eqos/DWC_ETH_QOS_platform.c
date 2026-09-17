@@ -3853,6 +3853,48 @@ static enum stall_status DWC_ETH_QOS_rx_sw_stall_status(struct health_monitor *o
 	return NO_STALL;
 }
 
+static void DWC_ETH_QOS_dump_dma_stats(struct DWC_ETH_QOS_prv_data *pdata)
+{
+	struct health_monitor *old_hm = pdata->old_hm_stats;
+	struct health_monitor *new_hm = pdata->new_hm_stats;
+	int i;
+
+	for (i = 0; i < 2; i++) {
+		if (!new_hm->tx_dma_stats[i])
+			continue;
+		EMACDBG("TX_CH%d: chan_num=%u old[head=0x%llx cur=0x%llx tail=0x%llx ring_len=%u] "
+			"new[head=0x%llx cur=0x%llx tail=0x%llx ring_len=%u]\n",
+			i, new_hm->tx_dma_stats[i]->channel_number,
+			(u64)old_hm->tx_dma_stats[i]->head_pointer,
+			(u64)old_hm->tx_dma_stats[i]->current_pointer,
+			(u64)old_hm->tx_dma_stats[i]->tail_pointer,
+			old_hm->tx_dma_stats[i]->ring_length,
+			(u64)new_hm->tx_dma_stats[i]->head_pointer,
+			(u64)new_hm->tx_dma_stats[i]->current_pointer,
+			(u64)new_hm->tx_dma_stats[i]->tail_pointer,
+			new_hm->tx_dma_stats[i]->ring_length);
+	}
+
+	for (i = 0; i < 3; i++) {
+		if (!new_hm->rx_dma_stats[i])
+			continue;
+		EMACDBG("RX_CH%d: chan_num=%u old[head=0x%llx cur=0x%llx tail=0x%llx ring_len=%u] "
+			"new[head=0x%llx cur=0x%llx tail=0x%llx ring_len=%u]\n",
+			i, new_hm->rx_dma_stats[i]->channel_number,
+			(u64)old_hm->rx_dma_stats[i]->head_pointer,
+			(u64)old_hm->rx_dma_stats[i]->current_pointer,
+			(u64)old_hm->rx_dma_stats[i]->tail_pointer,
+			old_hm->rx_dma_stats[i]->ring_length,
+			(u64)new_hm->rx_dma_stats[i]->head_pointer,
+			(u64)new_hm->rx_dma_stats[i]->current_pointer,
+			(u64)new_hm->rx_dma_stats[i]->tail_pointer,
+			new_hm->rx_dma_stats[i]->ring_length);
+	}
+
+	EMACDBG("dma_debug: old=0x%x new=0x%x\n",
+		old_hm->dma_debug_status0, new_hm->dma_debug_status0);
+}
+
 static unsigned int DWC_ETH_QOS_get_stall_status_bits(struct DWC_ETH_QOS_prv_data *pdata,
 						  bool use_l3_l4, bool ipa_suspended)
 {
@@ -3883,19 +3925,110 @@ static unsigned int DWC_ETH_QOS_get_stall_status_bits(struct DWC_ETH_QOS_prv_dat
 	if (DWC_ETH_QOS_is_mac_hw_stalled(tx_hw, tx_sw, rx_hw, rx_sw)) {
 		status_bits |= STATUS_MAC_HW_STALLED;
 		pdata->hm_counters->mac_hw_stall_count++;
+		EMACDBG("MAC_HW_STALLED: tx_hw=%d tx_sw=%d rx_hw=%d rx_sw=%d count=%lu "
+			"old[mmc_tx=%u mmc_rx=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx "
+			"tx_pkt_n=%u rx_pkt_n=%u tx_pkt_nw=%u dma_debug=0x%x] "
+			"new[mmc_tx=%u mmc_rx=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx "
+			"tx_pkt_n=%u rx_pkt_n=%u tx_pkt_nw=%u dma_debug=0x%x]\n",
+			tx_hw, tx_sw, rx_hw, rx_sw, pdata->hm_counters->mac_hw_stall_count,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			(u64)pdata->old_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->tx_dma_stats[1]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->old_hm_stats->sw_path_dvr_stats->tx_pkt_n,
+			pdata->old_hm_stats->sw_path_dvr_stats->rx_pkt_n,
+			pdata->old_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack,
+			pdata->old_hm_stats->dma_debug_status0,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			(u64)pdata->new_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->tx_dma_stats[1]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_n,
+			pdata->new_hm_stats->sw_path_dvr_stats->rx_pkt_n,
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack,
+			pdata->new_hm_stats->dma_debug_status0);
 	}
 	if (DWC_ETH_QOS_is_hw_path_stalled(tx_hw, rx_hw)) {
 		status_bits |= STATUS_HW_PATH_STALLED;
 		pdata->hm_counters->hw_path_stall_count++;
+		EMACDBG("HW_PATH_STALLED: tx_hw=%d rx_hw=%d count=%lu "
+			"old[mmc_tx=%u mmc_rx=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx dma_debug=0x%x] "
+			"new[mmc_tx=%u mmc_rx=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx dma_debug=0x%x]\n",
+			tx_hw, rx_hw, pdata->hm_counters->hw_path_stall_count,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			(u64)pdata->old_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->tx_dma_stats[1]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->old_hm_stats->dma_debug_status0,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			(u64)pdata->new_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->tx_dma_stats[1]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->new_hm_stats->dma_debug_status0);
 	}
 	if (DWC_ETH_QOS_is_sw_tx_path_stalled(tx_sw)) {
 		status_bits |= STATUS_SW_TX_STALLED;
 		pdata->hm_counters->sw_tx_path_stall_count++;
+		EMACDBG("SW_TX_PATH_STALLED: tx_sw=%d count=%lu "
+			"old[tx_pkt_n=%u tx_pkt_nw=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"mmc_tx=%u dma_debug=0x%x] "
+			"new[tx_pkt_n=%u tx_pkt_nw=%u tx_ch0_cur=0x%llx tx_ch1_cur=0x%llx "
+			"mmc_tx=%u dma_debug=0x%x]\n",
+			tx_sw, pdata->hm_counters->sw_tx_path_stall_count,
+			pdata->old_hm_stats->sw_path_dvr_stats->tx_pkt_n,
+			pdata->old_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack,
+			(u64)pdata->old_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->tx_dma_stats[1]->current_pointer,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->old_hm_stats->dma_debug_status0,
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_n,
+			pdata->new_hm_stats->sw_path_dvr_stats->tx_pkt_nw_stack,
+			(u64)pdata->new_hm_stats->tx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->tx_dma_stats[1]->current_pointer,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_tx_octetcount_gb,
+			pdata->new_hm_stats->dma_debug_status0);
 	}
 	if (DWC_ETH_QOS_is_sw_rx_path_stalled(rx_sw)) {
 		status_bits |= STATUS_SW_RX_STALLED;
 		pdata->hm_counters->sw_rx_path_stall_count++;
+		EMACDBG("SW_RX_PATH_STALLED: rx_sw=%d count=%lu "
+			"old[rx_pkt_n=%u rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx "
+			"mmc_rx=%u dma_debug=0x%x] "
+			"new[rx_pkt_n=%u rx_ch0_cur=0x%llx rx_ch1_cur=0x%llx rx_ch2_cur=0x%llx "
+			"mmc_rx=%u dma_debug=0x%x]\n",
+			rx_sw, pdata->hm_counters->sw_rx_path_stall_count,
+			pdata->old_hm_stats->sw_path_dvr_stats->rx_pkt_n,
+			(u64)pdata->old_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->old_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->old_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			pdata->old_hm_stats->dma_debug_status0,
+			pdata->new_hm_stats->sw_path_dvr_stats->rx_pkt_n,
+			(u64)pdata->new_hm_stats->rx_dma_stats[0]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[1]->current_pointer,
+			(u64)pdata->new_hm_stats->rx_dma_stats[2]->current_pointer,
+			pdata->new_hm_stats->cm_hw_stats->mmc_cnts->mmc_rx_octetcount_gb,
+			pdata->new_hm_stats->dma_debug_status0);
 	}
+
+	if (status_bits)
+		DWC_ETH_QOS_dump_dma_stats(pdata);
 
 	return status_bits;
 }
