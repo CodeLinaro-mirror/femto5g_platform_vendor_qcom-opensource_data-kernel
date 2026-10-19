@@ -1165,9 +1165,15 @@ static long gsb_ioctl(struct file *filp,
 			break;
 		}
 
+#ifdef FEATURE_ANONYMIZE_IP_ADDR
+		DEBUG_INFO("iface %s,iface type %d,low wm %d,high wm %d,bw reqd %d, ap_ip x\n",
+				config->if_name, config->if_type, config->if_low_watermark,
+				config->if_high_watermark, config->bw_reqd_in_mb);
+#else
 		DEBUG_INFO("iface %s,iface type %d,low wm %d,high wm %d,bw reqd %d, ap_ip %pI4\n",
 				config->if_name, config->if_type, config->if_low_watermark,
 				config->if_high_watermark, config->bw_reqd_in_mb, &config->ap_ip);
+#endif /* FEATURE_ANONYMIZE_IP_ADDR */
 		// add the config to GSB cache
 		if (pgsb_ctx->configured_if_count + 1 > MAX_SUPPORTED_IF_CONFIG)
 		{
