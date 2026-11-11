@@ -18,6 +18,17 @@ KERNEL_SRC ?= /lib/modules/$(shell uname -r)/build
 obj-m += gsb.o
 MY_CFLAGS += -g
 ccflags-y += ${MY_CFLAGS}
+
+# Runtime IP log anonymization (opt-in, see drivers/qc-anonymize).
+# QC_ANONYMIZE_INC: dir with qc_anonymize.h and the Module.symvers of
+# qc_anonymize.ko (staged by the qc-anonymize recipe). When set,
+# FEATURE_ANONYMIZE_IP_ADDR is enabled and modpost resolves
+# get_qc_anonymize_type() from that Module.symvers. Otherwise full
+# addresses are logged as before.
+ifneq ($(QC_ANONYMIZE_INC),)
+ccflags-y += -I$(QC_ANONYMIZE_INC) -DFEATURE_ANONYMIZE_IP_ADDR
+KBUILD_EXTRA_SYMBOLS += $(QC_ANONYMIZE_INC)/Module.symvers
+endif
 CC += ${MY_CFLAGS}
 
 KVER = $(KERNEL_VERSION)
