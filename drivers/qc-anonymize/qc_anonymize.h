@@ -21,9 +21,9 @@
 #ifndef QC_ANONYMIZE_E_TYPE_DEFINED
 #define QC_ANONYMIZE_E_TYPE_DEFINED
 typedef enum {
-	QC_NO_ANONYMIZE      = 1,
-	QC_PARTIAL_ANONYMIZE = 2,	/* reserved */
-	QC_ANONYMIZE         = 3
+	QC_NO_ANONYMIZE      = 0,
+	QC_PARTIAL_ANONYMIZE = 1,	/* reserved */
+	QC_ANONYMIZE         = 2
 } qc_anonymize_e_type;
 #endif
 

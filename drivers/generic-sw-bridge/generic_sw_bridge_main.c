@@ -26,9 +26,9 @@
 /* runtime anonymization not enabled for this target: log full addresses */
 #define _QC_ANONYMIZE_KERNEL_H
 typedef enum {
-	QC_NO_ANONYMIZE      = 1,
-	QC_PARTIAL_ANONYMIZE = 2,
-	QC_ANONYMIZE         = 3
+	QC_NO_ANONYMIZE      = 0,
+	QC_PARTIAL_ANONYMIZE = 1,
+	QC_ANONYMIZE         = 2
 } qc_anonymize_e_type;
 static inline qc_anonymize_e_type get_qc_anonymize_type(void)
 {

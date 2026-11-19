@@ -7,7 +7,7 @@
  *
  * Written only by featflagd (user "system") via
  *   /sys/module/qc_anonymize/parameters/type
- * Accepted values: 1 (QC_NO_ANONYMIZE), 3 (QC_ANONYMIZE). 2 is reserved.
+ * Accepted values: 0 (QC_NO_ANONYMIZE), 2 (QC_ANONYMIZE). 1 is reserved.
  * Default QC_NO_ANONYMIZE.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
@@ -49,7 +49,7 @@ static const struct kernel_param_ops type_ops = {
 
 /* 0644 root; tmpfiles changes group to "system" and mode 0664 */
 module_param_cb(type, &type_ops, NULL, 0644);
-MODULE_PARM_DESC(type, "log anonymization level: 1=none (default), 3=anonymize");
+MODULE_PARM_DESC(type, "log anonymization level: 0=none (default), 2=anonymize");
 
 static int __init qc_anonymize_init(void)
 {
