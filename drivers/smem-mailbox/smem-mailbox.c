@@ -152,6 +152,7 @@ static irqreturn_t smem_read_ready(int irq, void *channel)
 static bool read_client_info_map(void) {
 	int ret = 0;
 	int irq;
+	bool result = false;
 	size_t info_size;
 	struct smem_info smem_info;
 	struct device_node *node = dev->of_node;
@@ -185,6 +186,10 @@ static bool read_client_info_map(void) {
 
 		struct smem_client_channel *new_entry;
 		new_entry = kzalloc(sizeof(*new_entry), GFP_KERNEL);
+		if (!new_entry) {
+			pr_err("%s: smem kzalloc fail.\n", __func__);
+			goto cleanup_list;
+		}
 		new_entry->id = id;
 		new_entry->start_loc = start_loc;
 		new_entry->read_size = read_size;
@@ -199,7 +204,7 @@ static bool read_client_info_map(void) {
 
 	if (smem_info.end_cookie != END_COOKIE) {
 		pr_err(KERN_ALERT "smem: end cookie does not match %d\n", smem_info.end_cookie);
-		return false;
+		goto cleanup_list;
 	}
 	info_validated = true;
 
@@ -208,7 +213,8 @@ static bool read_client_info_map(void) {
 		if (ret < 0) {
 			pr_err("%s: smem platform_get_irq_byname fail. %d %s\n", __func__, ret,
 				   entry->irq_name);
-			return 1;
+			result = 1;
+			goto cleanup_list;
 		}
 
 		ret = devm_request_threaded_irq(dev, irq, NULL, smem_read_ready,
@@ -216,11 +222,23 @@ static bool read_client_info_map(void) {
 										entry);
 		if (ret < 0) {
 			pr_err("%s: smem request_threaded_irq fail. %d\n", __func__, ret);
-			return 1;
+			result = 1;
+			goto cleanup_list;
 		}
 	}
 
 	return true;
+
+cleanup_list:
+	{
+		struct smem_client_channel *tmp, *n;
+
+		list_for_each_entry_safe(tmp, n, &smem_client_channel_list_head, list) {
+			list_del(&tmp->list);
+			kfree(tmp);
+		}
+	}
+	return result;
 }
 
 static int smem_probe(struct platform_device *pdev) {
@@ -430,8 +448,17 @@ int smem_mailbox_read(int id, u8 **data, u16 *data_length, unsigned long long *x
 			case TLV_TYPE_DATA:
 				*data_length = temp_tlv.length - sizeof(struct tlv);
 				*data = kmalloc(*data_length, GFP_KERNEL);
+				if (!*data) {
+					pr_err("%s: smem kmalloc fail.\n", __func__);
+					return -ENOMEM;
+				}
 				ret = read_item(entry, *data, *data_length);
-				if (!ret) goto exit_loop;
+				if (!ret) {
+					kfree(*data);
+					*data = NULL;
+					*data_length = 0;
+					goto exit_loop;
+				}
 
 				// Round to next word.
 				word_offset = 4 - (*data_length % 4);
@@ -560,6 +587,7 @@ int smem_mailbox_write(int id, int flags, __u8 *data, u16 data_length) {
 		}
 	}
 
+	kfree(buf);
 	return (free_bytes(GET_WRITE_HEAD(smem, entry), GET_WRITE_TAIL(smem, entry), entry->read_size));
 }
 EXPORT_SYMBOL(smem_mailbox_write);
