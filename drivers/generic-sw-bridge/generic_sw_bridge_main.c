@@ -20,6 +20,21 @@
 #include <linux/wait.h>
 #include "generic_sw_bridge.h"
 #include "gsb_debugfs.h"
+#ifdef FEATURE_ANONYMIZE_IP_ADDR
+#include "qc_anonymize.h"
+#elif !defined(_QC_ANONYMIZE_KERNEL_H)
+/* runtime anonymization not enabled for this target: log full addresses */
+#define _QC_ANONYMIZE_KERNEL_H
+typedef enum {
+	QC_NO_ANONYMIZE      = 0,
+	QC_PARTIAL_ANONYMIZE = 1,
+	QC_ANONYMIZE         = 2
+} qc_anonymize_e_type;
+static inline qc_anonymize_e_type get_qc_anonymize_type(void)
+{
+	return QC_NO_ANONYMIZE;
+}
+#endif /* FEATURE_ANONYMIZE_IP_ADDR */
 #include <linux/hashtable.h>
 #include <linux/hash.h>
 #include <linux/timer.h>
@@ -1165,9 +1180,15 @@ static long gsb_ioctl(struct file *filp,
 			break;
 		}
 
-		DEBUG_INFO("iface %s,iface type %d,low wm %d,high wm %d,bw reqd %d, ap_ip %pI4\n",
-				config->if_name, config->if_type, config->if_low_watermark,
-				config->if_high_watermark, config->bw_reqd_in_mb, &config->ap_ip);
+		if (get_qc_anonymize_type() == QC_NO_ANONYMIZE) {
+			DEBUG_INFO("iface %s,iface type %d,low wm %d,high wm %d,bw reqd %d, ap_ip %pI4\n",
+					config->if_name, config->if_type, config->if_low_watermark,
+					config->if_high_watermark, config->bw_reqd_in_mb, &config->ap_ip);
+		} else {
+			DEBUG_INFO("iface %s,iface type %d,low wm %d,high wm %d,bw reqd %d, ap_ip X\n",
+					config->if_name, config->if_type, config->if_low_watermark,
+					config->if_high_watermark, config->bw_reqd_in_mb);
+		}
 		// add the config to GSB cache
 		if (pgsb_ctx->configured_if_count + 1 > MAX_SUPPORTED_IF_CONFIG)
 		{
